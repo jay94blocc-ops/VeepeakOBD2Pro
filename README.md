@@ -12,11 +12,16 @@ Native Android (Kotlin + Jetpack Compose + Material 3) OBD-II diagnostic and liv
 - **Bluetooth BLE GATT & Classic SPP Transports (`data/bluetooth`)**:
   - `VeepeakBleTransport`: Android `BluetoothGatt` transport targeting Veepeak `FFF0` (`FFF1` notify / `FFF2` write) with fallback to `FFE0` (`FFE1`), API 26–35 compatible
   - `VeepeakClassicTransport`: Classic Bluetooth SPP (`BluetoothSocket` RFCOMM UUID `00001101-...`)
-  - `AndroidVeepeakConnectionManager`: BLE scanning + bonded Classic device discovery + built-in **Quick Demo Simulator** for offline testing
+  - `AndroidVeepeakConnectionManager`: BLE scanning + bonded Classic device discovery + built-in **Quick Demo Simulator**
   - `BluetoothPermissions`: runtime permission handling (`BLUETOOTH_SCAN` / `BLUETOOTH_CONNECT` on Android 12+, `ACCESS_FINE_LOCATION` on Android 8–11)
-- **Galaxy Z Fold Adaptive UI (`ui/adaptive`, `ui/VeepeakApp.kt`)**:
+- **Trip / PID CSV Data Logger (`data/logging`)**:
+  - `TelemetryCsvLogger`: records live OBD-II telemetry samples to timestamped CSV files (`veepeak_trip_YYYYMMDD_HHmmss.csv`) in app external storage
+- **Custom Radial Canvas Gauges & Galaxy Z Fold Adaptive UI (`ui/components`, `ui/adaptive`, `ui/VeepeakApp.kt`)**:
+  - `RadialGaugeCard`: animated Compose `Canvas` radial tachometer (with redline warning zone) and speedometer (km/h + mph)
   - `WindowInfoTracker` posture detection (`Normal`, `BookPosture`, `TabletopPosture`)
-  - `NavigationBar` on the narrow cover screen and `NavigationRail` + dual-pane Telemetry/Diagnostics layout on the unfolded inner display
+  - **Tabletop Mode**: split-hinge cockpit with radial HUD gauges on the upper display and touch controls / CSV logger / secondary PIDs on the lower deck
+  - **Book / Expanded Mode**: `NavigationRail` + side-by-side Telemetry & Diagnostics panes
+  - **Cover Screen**: compact `NavigationBar` layout
 
 ## Build & Test
 

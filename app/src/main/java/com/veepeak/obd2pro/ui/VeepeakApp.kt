@@ -15,24 +15,27 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BluetoothConnected
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -60,13 +63,20 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.veepeak.obd2pro.data.bluetooth.BluetoothPermissions
+import com.veepeak.obd2pro.data.logging.TripLoggingState
 import com.veepeak.obd2pro.data.obd.AdapterTransport
 import com.veepeak.obd2pro.data.obd.DiagnosticTroubleCode
 import com.veepeak.obd2pro.data.obd.ObdConnectionState
 import com.veepeak.obd2pro.data.obd.ObdTelemetry
 import com.veepeak.obd2pro.data.obd.VeepeakAdapter
 import com.veepeak.obd2pro.ui.adaptive.DevicePosture
+import com.veepeak.obd2pro.ui.components.RadialGaugeCard
+import com.veepeak.obd2pro.ui.theme.AlertRed
+import com.veepeak.obd2pro.ui.theme.ElectricCyan
+import com.veepeak.obd2pro.ui.theme.NominalGreen
+import java.io.File
 import java.util.Locale
+import kotlin.math.roundToInt
 
 private enum class AppDestination(val label: String, val icon: ImageVector) {
     DASHBOARD("Telemetry", Icons.Default.Speed),
@@ -87,6 +97,7 @@ fun VeepeakApp(
     val isScanning by viewModel.isScanning.collectAsStateWithLifecycle()
     val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
     val dtcs by viewModel.dtcs.collectAsStateWithLifecycle()
+    val loggingState by viewModel.loggingState.collectAsStateWithLifecycle()
 
     var hasBtPermissions by remember {
         mutableStateOf(BluetoothPermissions.hasAllPermissions(context))
@@ -131,6 +142,7 @@ fun VeepeakApp(
     }
 
     var selectedDestination by rememberSaveable { mutableStateOf(AppDestination.DASHBOARD) }
+    val isTabletop = devicePosture is DevicePosture.TabletopPosture
     val isExpanded = widthSizeClass == WindowWidthSizeClass.Expanded ||
         devicePosture is DevicePosture.BookPosture
     val useNavRail = widthSizeClass != WindowWidthSizeClass.Compact
@@ -201,65 +213,86 @@ fun VeepeakApp(
                 }
             }
 
-            // On unfolded Galaxy Z Fold inner display, show dual-pane Telemetry + Diagnostics
-            if (isExpanded && selectedDestination == AppDestination.DASHBOARD) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    TelemetryPane(
+            when {
+                // Galaxy Z Fold Tabletop Mode: Upper half = Radial HUD Gauges, Lower half = Controls & PIDs
+                isTabletop && selectedDestination == AppDestination.DASHBOARD -> {
+                    TabletopCockpitPane(
                         telemetry = telemetry,
                         connectionState = connectionState,
-                        columns = 2,
+                        loggingState = loggingState,
+                        dtcCount = dtcs.size,
+                        onToggleRecording = viewModel::toggleTripRecording,
+                        onOpenDiagnostics = { selectedDestination = AppDestination.DIAGNOSTICS },
                         modifier = Modifier
-                            .weight(1.25f)
-                            .fillMaxHeight()
-                    )
-                    DiagnosticsPane(
-                        dtcs = dtcs,
-                        isConnected = connectionState is ObdConnectionState.Connected,
-                        onScanDtcs = viewModel::readDtcs,
-                        onClearDtcs = viewModel::clearDtcs,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
+                            .fillMaxSize()
+                            .padding(16.dp)
                     )
                 }
-            } else {
-                when (selectedDestination) {
-                    AppDestination.DASHBOARD -> TelemetryPane(
-                        telemetry = telemetry,
-                        connectionState = connectionState,
-                        columns = if (useNavRail) 3 else 2,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(16.dp)
-                    )
 
-                    AppDestination.DIAGNOSTICS -> DiagnosticsPane(
-                        dtcs = dtcs,
-                        isConnected = connectionState is ObdConnectionState.Connected,
-                        onScanDtcs = viewModel::readDtcs,
-                        onClearDtcs = viewModel::clearDtcs,
+                // Unfolded Galaxy Z Fold / Book Posture: Dual-pane Telemetry + Diagnostics
+                isExpanded && selectedDestination == AppDestination.DASHBOARD -> {
+                    Row(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(16.dp)
-                    )
+                            .padding(16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        TelemetryPane(
+                            telemetry = telemetry,
+                            connectionState = connectionState,
+                            loggingState = loggingState,
+                            onToggleRecording = viewModel::toggleTripRecording,
+                            modifier = Modifier
+                                .weight(1.3f)
+                                .fillMaxHeight()
+                        )
+                        DiagnosticsPane(
+                            dtcs = dtcs,
+                            isConnected = connectionState is ObdConnectionState.Connected,
+                            onScanDtcs = viewModel::readDtcs,
+                            onClearDtcs = viewModel::clearDtcs,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                        )
+                    }
+                }
 
-                    AppDestination.ADAPTER -> AdapterConnectionPane(
-                        adapters = adapters,
-                        connectionState = connectionState,
-                        isScanning = isScanning,
-                        hasBluetoothPermissions = hasBtPermissions,
-                        onScan = ::requestPermissionsAndScan,
-                        onConnect = ::connectAdapterWithPermissions,
-                        onDisconnect = viewModel::disconnect,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(16.dp)
-                    )
+                else -> {
+                    when (selectedDestination) {
+                        AppDestination.DASHBOARD -> TelemetryPane(
+                            telemetry = telemetry,
+                            connectionState = connectionState,
+                            loggingState = loggingState,
+                            onToggleRecording = viewModel::toggleTripRecording,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(16.dp)
+                        )
+
+                        AppDestination.DIAGNOSTICS -> DiagnosticsPane(
+                            dtcs = dtcs,
+                            isConnected = connectionState is ObdConnectionState.Connected,
+                            onScanDtcs = viewModel::readDtcs,
+                            onClearDtcs = viewModel::clearDtcs,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(16.dp)
+                        )
+
+                        AppDestination.ADAPTER -> AdapterConnectionPane(
+                            adapters = adapters,
+                            connectionState = connectionState,
+                            isScanning = isScanning,
+                            hasBluetoothPermissions = hasBtPermissions,
+                            onScan = ::requestPermissionsAndScan,
+                            onConnect = ::connectAdapterWithPermissions,
+                            onDisconnect = viewModel::disconnect,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(16.dp)
+                        )
+                    }
                 }
             }
         }
@@ -278,13 +311,166 @@ private fun connectionSubtitle(
     }
     val postureTag = when (posture) {
         is DevicePosture.BookPosture -> " • Fold Book Mode"
-        is DevicePosture.TabletopPosture -> " • Fold Tabletop Mode"
+        is DevicePosture.TabletopPosture -> " • Fold Tabletop HUD"
         DevicePosture.Normal -> ""
     }
     return status + postureTag
 }
 
-private data class GaugeMetric(
+/**
+ * Dedicated split-hinge layout for Galaxy Z Fold in half-opened Tabletop posture:
+ * Upper deck displays high-contrast radial gauges; lower deck holds touch controls & secondary PIDs.
+ */
+@Composable
+private fun TabletopCockpitPane(
+    telemetry: ObdTelemetry,
+    connectionState: ObdConnectionState,
+    loggingState: TripLoggingState,
+    dtcCount: Int,
+    onToggleRecording: () -> Unit,
+    onOpenDiagnostics: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Upper screen half (HUD)
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            PrimaryRadialGaugesRow(
+                telemetry = telemetry,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+        // Lower screen half (Control deck)
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            TripLoggerCard(
+                loggingState = loggingState,
+                isConnected = connectionState is ObdConnectionState.Connected,
+                onToggleRecording = onToggleRecording
+            )
+            SecondaryPidGrid(telemetry = telemetry)
+            OutlinedButton(
+                onClick = onOpenDiagnostics,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.Build, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Open DTC Diagnostics ($dtcCount active)")
+            }
+        }
+    }
+}
+
+@Composable
+private fun PrimaryRadialGaugesRow(
+    telemetry: ObdTelemetry,
+    modifier: Modifier = Modifier
+) {
+    val speedMph = (telemetry.speedKmh * 0.621371f).roundToInt()
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        RadialGaugeCard(
+            title = "ENGINE RPM",
+            value = telemetry.rpm.toFloat(),
+            maxValue = 7000f,
+            displayValue = "${telemetry.rpm}",
+            unit = "RPM",
+            redlineStartRatio = 0.80f,
+            accentColor = ElectricCyan,
+            modifier = Modifier.weight(1f)
+        )
+        RadialGaugeCard(
+            title = "SPEED",
+            value = telemetry.speedKmh.toFloat(),
+            maxValue = 220f,
+            displayValue = "${telemetry.speedKmh}",
+            unit = "km/h",
+            subtitle = "$speedMph mph",
+            accentColor = NominalGreen,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun TripLoggerCard(
+    loggingState: TripLoggingState,
+    isConnected: Boolean,
+    onToggleRecording: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (loggingState.isRecording) "Recording Trip CSV" else "Trip Data Logger",
+                    style = MaterialTheme.typography.titleMedium
+                )
+                val subtitle = when {
+                    loggingState.isRecording -> "${loggingState.sampleCount} samples • ${loggingState.activeFileName.orEmpty()}"
+                    loggingState.lastSavedFilePath != null -> "Saved: ${File(loggingState.lastSavedFilePath).name} (${loggingState.sampleCount} rows)"
+                    else -> "Capture live OBD-II PIDs to timestamped CSV"
+                }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            if (loggingState.isRecording) {
+                Button(
+                    onClick = onToggleRecording,
+                    colors = ButtonDefaults.buttonColors(containerColor = AlertRed)
+                ) {
+                    Icon(Icons.Default.Stop, contentDescription = null)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Stop")
+                }
+            } else {
+                OutlinedButton(
+                    onClick = onToggleRecording,
+                    enabled = isConnected
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.FiberManualRecord,
+                        contentDescription = null,
+                        tint = if (isConnected) AlertRed else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Record CSV")
+                }
+            }
+        }
+    }
+}
+
+private data class SecondaryMetric(
     val title: String,
     val value: String,
     val unit: String,
@@ -292,22 +478,77 @@ private data class GaugeMetric(
 )
 
 @Composable
-private fun TelemetryPane(
+private fun SecondaryPidGrid(
     telemetry: ObdTelemetry,
-    connectionState: ObdConnectionState,
-    columns: Int,
     modifier: Modifier = Modifier
 ) {
     val metrics = listOf(
-        GaugeMetric("Engine RPM", "${telemetry.rpm}", "RPM", (telemetry.rpm / 7000f).coerceIn(0f, 1f)),
-        GaugeMetric("Vehicle Speed", "${telemetry.speedKmh}", "km/h", (telemetry.speedKmh / 220f).coerceIn(0f, 1f)),
-        GaugeMetric("Coolant Temp", "${telemetry.coolantTempC}", "°C", (telemetry.coolantTempC / 120f).coerceIn(0f, 1f)),
-        GaugeMetric("Throttle", String.format(Locale.US, "%.1f", telemetry.throttlePercent), "%", (telemetry.throttlePercent / 100f).coerceIn(0f, 1f)),
-        GaugeMetric("Engine Load", String.format(Locale.US, "%.1f", telemetry.engineLoadPercent), "%", (telemetry.engineLoadPercent / 100f).coerceIn(0f, 1f)),
-        GaugeMetric("Battery", String.format(Locale.US, "%.1f", telemetry.batteryVolts), "V", ((telemetry.batteryVolts - 10f) / 6f).coerceIn(0f, 1f))
+        SecondaryMetric("Coolant Temp", "${telemetry.coolantTempC}", "°C", (telemetry.coolantTempC / 120f).coerceIn(0f, 1f)),
+        SecondaryMetric("Throttle", String.format(Locale.US, "%.1f", telemetry.throttlePercent), "%", (telemetry.throttlePercent / 100f).coerceIn(0f, 1f)),
+        SecondaryMetric("Engine Load", String.format(Locale.US, "%.1f", telemetry.engineLoadPercent), "%", (telemetry.engineLoadPercent / 100f).coerceIn(0f, 1f)),
+        SecondaryMetric("Battery", String.format(Locale.US, "%.1f", telemetry.batteryVolts), "V", ((telemetry.batteryVolts - 10f) / 6f).coerceIn(0f, 1f))
     )
 
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        metrics.chunked(2).forEach { rowItems ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                rowItems.forEach { metric ->
+                    Card(
+                        modifier = Modifier.weight(1f),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = metric.title,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(verticalAlignment = Alignment.Bottom) {
+                                Text(
+                                    text = metric.value,
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = metric.unit,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(bottom = 3.dp)
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { metric.progress },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TelemetryPane(
+    telemetry: ObdTelemetry,
+    connectionState: ObdConnectionState,
+    loggingState: TripLoggingState,
+    onToggleRecording: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
         Text("Live OBD-II Telemetry", style = MaterialTheme.typography.headlineSmall)
         if (connectionState is ObdConnectionState.Disconnected) {
             Text(
@@ -316,51 +557,16 @@ private fun TelemetryPane(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(columns),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(bottom = 12.dp)
-        ) {
-            items(metrics) { metric ->
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surface
-                    )
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = metric.title,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Row(verticalAlignment = Alignment.Bottom) {
-                            Text(
-                                text = metric.value,
-                                style = MaterialTheme.typography.displayMedium,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = metric.unit,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(bottom = 6.dp)
-                            )
-                        }
-                        LinearProgressIndicator(
-                            progress = { metric.progress },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-            }
-        }
+        PrimaryRadialGaugesRow(
+            telemetry = telemetry,
+            modifier = Modifier.fillMaxWidth()
+        )
+        TripLoggerCard(
+            loggingState = loggingState,
+            isConnected = connectionState is ObdConnectionState.Connected,
+            onToggleRecording = onToggleRecording
+        )
+        SecondaryPidGrid(telemetry = telemetry)
     }
 }
 
@@ -398,7 +604,10 @@ private fun DiagnosticsPane(
                 )
             }
         } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(bottom = 12.dp)
+            ) {
                 items(dtcs, key = { it.code }) { dtc ->
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Row(
@@ -481,7 +690,10 @@ private fun AdapterConnectionPane(
             }
         }
 
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        LazyColumn(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(bottom = 12.dp)
+        ) {
             items(adapters, key = { it.address }) { adapter ->
                 val isThisConnected = connectionState is ObdConnectionState.Connected &&
                     connectionState.adapter.address == adapter.address
