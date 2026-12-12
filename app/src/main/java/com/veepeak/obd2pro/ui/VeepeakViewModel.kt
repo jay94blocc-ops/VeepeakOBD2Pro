@@ -8,11 +8,14 @@ import com.veepeak.obd2pro.data.bluetooth.VeepeakConnectionManager
 import com.veepeak.obd2pro.data.logging.TelemetryCsvLogger
 import com.veepeak.obd2pro.data.logging.TripLoggingState
 import com.veepeak.obd2pro.data.obd.DiagnosticTroubleCode
+import com.veepeak.obd2pro.data.obd.FreezeFrameData
 import com.veepeak.obd2pro.data.obd.ObdConnectionState
 import com.veepeak.obd2pro.data.obd.ObdTelemetry
 import com.veepeak.obd2pro.data.obd.VeepeakAdapter
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -31,15 +34,22 @@ class VeepeakViewModel(application: Application) : AndroidViewModel(application)
     val isScanning: StateFlow<Boolean> = connectionManager.isScanning
     val telemetry: StateFlow<ObdTelemetry> = connectionManager.telemetry
     val dtcs: StateFlow<List<DiagnosticTroubleCode>> = connectionManager.dtcs
+    val freezeFrame: StateFlow<FreezeFrameData?> = connectionManager.freezeFrame
     val loggingState: StateFlow<TripLoggingState> = csvLogger.state
+
+    private val _telemetryHistory = MutableStateFlow<List<ObdTelemetry>>(emptyList())
+    val telemetryHistory: StateFlow<List<ObdTelemetry>> = _telemetryHistory.asStateFlow()
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
             telemetry.collect { sample ->
-                if (csvLogger.state.value.isRecording &&
-                    connectionState.value is ObdConnectionState.Connected
-                ) {
-                    csvLogger.record(sample)
+                if (connectionState.value is ObdConnectionState.Connected) {
+                    val updated = (_telemetryHistory.value + sample).takeLast(MAX_HISTORY_SAMPLES)
+                    _telemetryHistory.value = updated
+
+                    if (csvLogger.state.value.isRecording) {
+                        csvLogger.record(sample)
+                    }
                 }
             }
         }
@@ -47,12 +57,17 @@ class VeepeakViewModel(application: Application) : AndroidViewModel(application)
 
     fun scanAdapters() = connectionManager.scanAdapters()
     fun stopScan() = connectionManager.stopScan()
-    fun connect(adapter: VeepeakAdapter) = connectionManager.connect(adapter)
+
+    fun connect(adapter: VeepeakAdapter) {
+        _telemetryHistory.value = emptyList()
+        connectionManager.connect(adapter)
+    }
 
     fun disconnect() {
         if (csvLogger.state.value.isRecording) {
             csvLogger.stop()
         }
+        _telemetryHistory.value = emptyList()
         connectionManager.disconnect()
     }
 
@@ -73,5 +88,9 @@ class VeepeakViewModel(application: Application) : AndroidViewModel(application)
         super.onCleared()
         csvLogger.stop()
         connectionManager.disconnect()
+    }
+
+    companion object {
+        private const val MAX_HISTORY_SAMPLES = 60
     }
 }

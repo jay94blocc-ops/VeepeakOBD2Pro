@@ -109,4 +109,31 @@ class Elm327SessionTest {
         session.close()
         scope.cancel()
     }
+
+    @Test
+    fun readFreezeFrame_queriesMode02PidsAndBuildsSnapshot() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val transport = FakeObdTransport { cmd ->
+            when (cmd) {
+                "020200" -> listOf("42 02 00 01 71\r>")
+                "020C00" -> listOf("42 0C 00 1A F8\r>")
+                "020D00" -> listOf("42 0D 00 44\r>")
+                "020500" -> listOf("42 05 00 84\r>")
+                "020400" -> listOf("42 04 00 80\r>")
+                "021100" -> listOf("42 11 00 40\r>")
+                else -> listOf("NO DATA\r>")
+            }
+        }
+        val session = Elm327Session(transport, scope)
+
+        val ff = session.readFreezeFrame()
+
+        assertEquals("P0171", ff?.triggerDtc)
+        assertEquals(1726, ff?.rpm)
+        assertEquals(68, ff?.speedKmh)
+        assertEquals(92, ff?.coolantTempC)
+
+        session.close()
+        scope.cancel()
+    }
 }

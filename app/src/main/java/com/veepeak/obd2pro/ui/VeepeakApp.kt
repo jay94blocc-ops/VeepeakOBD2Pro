@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Warning
@@ -64,13 +65,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.veepeak.obd2pro.data.bluetooth.BluetoothPermissions
 import com.veepeak.obd2pro.data.logging.TripLoggingState
+import com.veepeak.obd2pro.data.logging.TripShareHelper
 import com.veepeak.obd2pro.data.obd.AdapterTransport
 import com.veepeak.obd2pro.data.obd.DiagnosticTroubleCode
+import com.veepeak.obd2pro.data.obd.FreezeFrameData
 import com.veepeak.obd2pro.data.obd.ObdConnectionState
 import com.veepeak.obd2pro.data.obd.ObdTelemetry
 import com.veepeak.obd2pro.data.obd.VeepeakAdapter
 import com.veepeak.obd2pro.ui.adaptive.DevicePosture
 import com.veepeak.obd2pro.ui.components.RadialGaugeCard
+import com.veepeak.obd2pro.ui.components.TelemetrySparklineCard
 import com.veepeak.obd2pro.ui.theme.AlertRed
 import com.veepeak.obd2pro.ui.theme.ElectricCyan
 import com.veepeak.obd2pro.ui.theme.NominalGreen
@@ -96,7 +100,9 @@ fun VeepeakApp(
     val adapters by viewModel.discoveredAdapters.collectAsStateWithLifecycle()
     val isScanning by viewModel.isScanning.collectAsStateWithLifecycle()
     val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
+    val telemetryHistory by viewModel.telemetryHistory.collectAsStateWithLifecycle()
     val dtcs by viewModel.dtcs.collectAsStateWithLifecycle()
+    val freezeFrame by viewModel.freezeFrame.collectAsStateWithLifecycle()
     val loggingState by viewModel.loggingState.collectAsStateWithLifecycle()
 
     var hasBtPermissions by remember {
@@ -138,6 +144,12 @@ fun VeepeakApp(
         } else {
             pendingAdapterToConnect = adapter
             permissionLauncher.launch(BluetoothPermissions.requiredPermissions())
+        }
+    }
+
+    val shareLastCsv: () -> Unit = {
+        loggingState.lastSavedFilePath?.let { path ->
+            TripShareHelper.shareCsvFile(context, path)
         }
     }
 
@@ -214,14 +226,16 @@ fun VeepeakApp(
             }
 
             when {
-                // Galaxy Z Fold Tabletop Mode: Upper half = Radial HUD Gauges, Lower half = Controls & PIDs
+                // Galaxy Z Fold Tabletop Mode: Upper half = Radial HUD Gauges, Lower half = Controls & Trend
                 isTabletop && selectedDestination == AppDestination.DASHBOARD -> {
                     TabletopCockpitPane(
                         telemetry = telemetry,
+                        telemetryHistory = telemetryHistory,
                         connectionState = connectionState,
                         loggingState = loggingState,
                         dtcCount = dtcs.size,
                         onToggleRecording = viewModel::toggleTripRecording,
+                        onShareCsv = shareLastCsv,
                         onOpenDiagnostics = { selectedDestination = AppDestination.DIAGNOSTICS },
                         modifier = Modifier
                             .fillMaxSize()
@@ -239,15 +253,18 @@ fun VeepeakApp(
                     ) {
                         TelemetryPane(
                             telemetry = telemetry,
+                            telemetryHistory = telemetryHistory,
                             connectionState = connectionState,
                             loggingState = loggingState,
                             onToggleRecording = viewModel::toggleTripRecording,
+                            onShareCsv = shareLastCsv,
                             modifier = Modifier
                                 .weight(1.3f)
                                 .fillMaxHeight()
                         )
                         DiagnosticsPane(
                             dtcs = dtcs,
+                            freezeFrame = freezeFrame,
                             isConnected = connectionState is ObdConnectionState.Connected,
                             onScanDtcs = viewModel::readDtcs,
                             onClearDtcs = viewModel::clearDtcs,
@@ -262,9 +279,11 @@ fun VeepeakApp(
                     when (selectedDestination) {
                         AppDestination.DASHBOARD -> TelemetryPane(
                             telemetry = telemetry,
+                            telemetryHistory = telemetryHistory,
                             connectionState = connectionState,
                             loggingState = loggingState,
                             onToggleRecording = viewModel::toggleTripRecording,
+                            onShareCsv = shareLastCsv,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(16.dp)
@@ -272,6 +291,7 @@ fun VeepeakApp(
 
                         AppDestination.DIAGNOSTICS -> DiagnosticsPane(
                             dtcs = dtcs,
+                            freezeFrame = freezeFrame,
                             isConnected = connectionState is ObdConnectionState.Connected,
                             onScanDtcs = viewModel::readDtcs,
                             onClearDtcs = viewModel::clearDtcs,
@@ -319,15 +339,17 @@ private fun connectionSubtitle(
 
 /**
  * Dedicated split-hinge layout for Galaxy Z Fold in half-opened Tabletop posture:
- * Upper deck displays high-contrast radial gauges; lower deck holds touch controls & secondary PIDs.
+ * Upper deck displays high-contrast radial gauges; lower deck holds touch controls, trend & PIDs.
  */
 @Composable
 private fun TabletopCockpitPane(
     telemetry: ObdTelemetry,
+    telemetryHistory: List<ObdTelemetry>,
     connectionState: ObdConnectionState,
     loggingState: TripLoggingState,
     dtcCount: Int,
     onToggleRecording: () -> Unit,
+    onShareCsv: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -359,8 +381,10 @@ private fun TabletopCockpitPane(
             TripLoggerCard(
                 loggingState = loggingState,
                 isConnected = connectionState is ObdConnectionState.Connected,
-                onToggleRecording = onToggleRecording
+                onToggleRecording = onToggleRecording,
+                onShareCsv = onShareCsv
             )
+            TelemetrySparklineCard(history = telemetryHistory)
             SecondaryPidGrid(telemetry = telemetry)
             OutlinedButton(
                 onClick = onOpenDiagnostics,
@@ -412,6 +436,7 @@ private fun TripLoggerCard(
     loggingState: TripLoggingState,
     isConnected: Boolean,
     onToggleRecording: () -> Unit,
+    onShareCsv: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Card(
@@ -441,29 +466,40 @@ private fun TripLoggerCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Spacer(Modifier.width(10.dp))
-            if (loggingState.isRecording) {
-                Button(
-                    onClick = onToggleRecording,
-                    colors = ButtonDefaults.buttonColors(containerColor = AlertRed)
-                ) {
-                    Icon(Icons.Default.Stop, contentDescription = null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("Stop")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (!loggingState.isRecording && loggingState.lastSavedFilePath != null) {
+                    IconButton(onClick = onShareCsv) {
+                        Icon(
+                            imageVector = Icons.Default.Share,
+                            contentDescription = "Share CSV Trip Log",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
-            } else {
-                OutlinedButton(
-                    onClick = onToggleRecording,
-                    enabled = isConnected
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.FiberManualRecord,
-                        contentDescription = null,
-                        tint = if (isConnected) AlertRed else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text("Record CSV")
+                Spacer(Modifier.width(4.dp))
+                if (loggingState.isRecording) {
+                    Button(
+                        onClick = onToggleRecording,
+                        colors = ButtonDefaults.buttonColors(containerColor = AlertRed)
+                    ) {
+                        Icon(Icons.Default.Stop, contentDescription = null)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Stop")
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onToggleRecording,
+                        enabled = isConnected
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.FiberManualRecord,
+                            contentDescription = null,
+                            tint = if (isConnected) AlertRed else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Record")
+                    }
                 }
             }
         }
@@ -540,9 +576,11 @@ private fun SecondaryPidGrid(
 @Composable
 private fun TelemetryPane(
     telemetry: ObdTelemetry,
+    telemetryHistory: List<ObdTelemetry>,
     connectionState: ObdConnectionState,
     loggingState: TripLoggingState,
     onToggleRecording: () -> Unit,
+    onShareCsv: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -561,18 +599,80 @@ private fun TelemetryPane(
             telemetry = telemetry,
             modifier = Modifier.fillMaxWidth()
         )
+        TelemetrySparklineCard(history = telemetryHistory)
         TripLoggerCard(
             loggingState = loggingState,
             isConnected = connectionState is ObdConnectionState.Connected,
-            onToggleRecording = onToggleRecording
+            onToggleRecording = onToggleRecording,
+            onShareCsv = onShareCsv
         )
         SecondaryPidGrid(telemetry = telemetry)
     }
 }
 
 @Composable
+private fun FreezeFrameCard(
+    freezeFrame: FreezeFrameData,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Freeze-Frame Snapshot (Mode 02)", style = MaterialTheme.typography.titleMedium)
+                AssistChip(onClick = {}, label = { Text(freezeFrame.triggerDtc) })
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                FreezeFrameStat("RPM", "${freezeFrame.rpm}")
+                FreezeFrameStat("Speed", "${freezeFrame.speedKmh} km/h")
+                FreezeFrameStat("Coolant", "${freezeFrame.coolantTempC} °C")
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                FreezeFrameStat("Load", String.format(Locale.US, "%.1f%%", freezeFrame.engineLoadPercent))
+                FreezeFrameStat("Throttle", String.format(Locale.US, "%.1f%%", freezeFrame.throttlePercent))
+                Spacer(Modifier.width(48.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun FreezeFrameStat(label: String, value: String) {
+    Column {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary
+        )
+    }
+}
+
+@Composable
 private fun DiagnosticsPane(
     dtcs: List<DiagnosticTroubleCode>,
+    freezeFrame: FreezeFrameData?,
     isConnected: Boolean,
     onScanDtcs: () -> Unit,
     onClearDtcs: () -> Unit,
@@ -589,16 +689,20 @@ private fun DiagnosticsPane(
                 IconButton(onClick = onScanDtcs, enabled = isConnected) {
                     Icon(Icons.Default.Refresh, contentDescription = "Scan DTCs")
                 }
-                IconButton(onClick = onClearDtcs, enabled = isConnected && dtcs.isNotEmpty()) {
+                IconButton(onClick = onClearDtcs, enabled = isConnected && (dtcs.isNotEmpty() || freezeFrame != null)) {
                     Icon(Icons.Default.DeleteSweep, contentDescription = "Clear DTCs")
                 }
             }
         }
 
+        if (freezeFrame != null) {
+            FreezeFrameCard(freezeFrame = freezeFrame)
+        }
+
         if (dtcs.isEmpty()) {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = if (isConnected) "No active trouble codes detected." else "Connect to a vehicle to scan Mode 03 DTCs.",
+                    text = if (isConnected) "No active trouble codes detected." else "Connect to a vehicle to scan Mode 03 DTCs & Mode 02 Freeze-Frame.",
                     modifier = Modifier.padding(16.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

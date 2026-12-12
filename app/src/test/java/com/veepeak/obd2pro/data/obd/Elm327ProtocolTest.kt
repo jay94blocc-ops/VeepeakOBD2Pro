@@ -46,4 +46,12 @@ class Elm327ProtocolTest {
         val dtcs = Elm327Protocol.parseDtcs("43 01 71 04 20 00 00>")
         assertEquals(listOf("P0171", "P0420"), dtcs.map { it.code })
     }
+
+    @Test
+    fun parseFreezeFrame_decodesMode02TriggerDtcAndPids() {
+        assertEquals("P0171", Elm327Protocol.parseFreezeFrameDtc("42 02 00 01 71>"))
+        assertEquals(1726, Elm327Protocol.parseFreezeFrameRpm("42 0C 00 1A F8>"))
+        assertEquals(68, Elm327Protocol.parseFreezeFrameSpeedKmh("42 0D 00 44>"))
+        assertEquals(92, Elm327Protocol.parseFreezeFrameCoolantTempC("42 05 00 84>"))
+    }
 }

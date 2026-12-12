@@ -27,6 +27,14 @@ object Elm327Protocol {
     const val CMD_READ_DTCS = "03"
     const val CMD_CLEAR_DTCS = "04"
 
+    // Mode 02 Freeze-Frame commands (frame 00)
+    const val CMD_FF_DTC = "020200"
+    const val CMD_FF_RPM = "020C00"
+    const val CMD_FF_SPEED = "020D00"
+    const val CMD_FF_COOLANT = "020500"
+    const val CMD_FF_LOAD = "020400"
+    const val CMD_FF_THROTTLE = "021100"
+
     private fun cleanHex(raw: String): String =
         raw.uppercase()
             .replace("\r", "")
@@ -87,6 +95,55 @@ object Elm327Protocol {
         return match.groupValues[1].toFloatOrNull()
     }
 
+    /** Mode 02 PID 02 (Freeze-Frame Trigger DTC), e.g., "42 02 00 01 71" -> "P0171". */
+    fun parseFreezeFrameDtc(raw: String): String? {
+        val cleaned = cleanHex(raw)
+        val payload = when {
+            cleaned.contains("420200") -> cleaned.substringAfter("420200")
+            cleaned.contains("4202") -> cleaned.substringAfter("4202")
+            else -> return null
+        }
+        if (payload.length < 4) return null
+        return decodeSingleDtc(payload.substring(0, 4))
+    }
+
+    /** Parses Mode 02 freeze-frame numeric PIDs (handles both with and without frame-00 byte). */
+    private fun extractFreezeFrameBytes(raw: String, pidHex: String): List<Int>? {
+        return extractPayloadBytes(raw, "42${pidHex}00")
+            ?: extractPayloadBytes(raw, "42$pidHex")
+    }
+
+    fun parseFreezeFrameRpm(raw: String): Int? {
+        val bytes = extractFreezeFrameBytes(raw, "0C") ?: return null
+        if (bytes.size < 2) return null
+        return ((bytes[0] * 256) + bytes[1]) / 4
+    }
+
+    fun parseFreezeFrameSpeedKmh(raw: String): Int? =
+        extractFreezeFrameBytes(raw, "0D")?.firstOrNull()
+
+    fun parseFreezeFrameCoolantTempC(raw: String): Int? =
+        extractFreezeFrameBytes(raw, "05")?.firstOrNull()?.minus(40)
+
+    fun parseFreezeFrameLoadPercent(raw: String): Float? =
+        extractFreezeFrameBytes(raw, "04")?.firstOrNull()?.let { (it * 100f) / 255f }
+
+    fun parseFreezeFrameThrottlePercent(raw: String): Float? =
+        extractFreezeFrameBytes(raw, "11")?.firstOrNull()?.let { (it * 100f) / 255f }
+
+    private fun decodeSingleDtc(fourHexChars: String): String? {
+        if (fourHexChars.length != 4 || fourHexChars == "0000") return null
+        val firstNibble = fourHexChars[0].digitToIntOrNull(16) ?: return null
+        val prefixChar = when ((firstNibble shr 2) and 0x03) {
+            0 -> 'P'
+            1 -> 'C'
+            2 -> 'B'
+            else -> 'U'
+        }
+        val secondDigit = firstNibble and 0x03
+        return "$prefixChar$secondDigit${fourHexChars.substring(1)}"
+    }
+
     /**
      * Parses a Mode 03 response (e.g., "43 01 33 03 00 00 00") into standard SAE J2012 DTC codes.
      */
@@ -98,18 +155,8 @@ object Elm327Protocol {
         val results = mutableListOf<DiagnosticTroubleCode>()
 
         for (i in 0 until data.length - 3 step 4) {
-            val chunk = data.substring(i, i + 4)
-            if (chunk == "0000") continue
-            val firstNibble = chunk[0].digitToIntOrNull(16) ?: continue
-            val prefixChar = when ((firstNibble shr 2) and 0x03) {
-                0 -> 'P'
-                1 -> 'C'
-                2 -> 'B'
-                else -> 'U'
-            }
-            val secondDigit = firstNibble and 0x03
-            val code = "$prefixChar$secondDigit${chunk.substring(1)}"
-            val system = when (prefixChar) {
+            val code = decodeSingleDtc(data.substring(i, i + 4)) ?: continue
+            val system = when (code.first()) {
                 'P' -> "Powertrain"
                 'C' -> "Chassis"
                 'B' -> "Body"

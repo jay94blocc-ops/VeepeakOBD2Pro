@@ -99,6 +99,27 @@ class Elm327Session(
         return Elm327Protocol.parseDtcs(raw)
     }
 
+    suspend fun readFreezeFrame(): FreezeFrameData? {
+        val triggerDtc = runCatching {
+            Elm327Protocol.parseFreezeFrameDtc(sendCommand(Elm327Protocol.CMD_FF_DTC, timeoutMs = 3_000L))
+        }.getOrNull() ?: return null
+
+        val rpm = runCatching { Elm327Protocol.parseFreezeFrameRpm(sendCommand(Elm327Protocol.CMD_FF_RPM)) }.getOrNull() ?: 0
+        val speed = runCatching { Elm327Protocol.parseFreezeFrameSpeedKmh(sendCommand(Elm327Protocol.CMD_FF_SPEED)) }.getOrNull() ?: 0
+        val coolant = runCatching { Elm327Protocol.parseFreezeFrameCoolantTempC(sendCommand(Elm327Protocol.CMD_FF_COOLANT)) }.getOrNull() ?: 0
+        val load = runCatching { Elm327Protocol.parseFreezeFrameLoadPercent(sendCommand(Elm327Protocol.CMD_FF_LOAD)) }.getOrNull() ?: 0f
+        val throttle = runCatching { Elm327Protocol.parseFreezeFrameThrottlePercent(sendCommand(Elm327Protocol.CMD_FF_THROTTLE)) }.getOrNull() ?: 0f
+
+        return FreezeFrameData(
+            triggerDtc = triggerDtc,
+            rpm = rpm,
+            speedKmh = speed,
+            coolantTempC = coolant,
+            engineLoadPercent = load,
+            throttlePercent = throttle
+        )
+    }
+
     suspend fun clearDtcs() {
         sendCommand(Elm327Protocol.CMD_CLEAR_DTCS, timeoutMs = 4_000L)
     }

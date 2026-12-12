@@ -35,6 +35,16 @@ data class DiagnosticTroubleCode(
     val severity: DtcSeverity = DtcSeverity.WARNING
 )
 
+/** Snapshot of engine/vehicle conditions captured by the ECU when a DTC was set (Mode 02). */
+data class FreezeFrameData(
+    val triggerDtc: String,
+    val rpm: Int,
+    val speedKmh: Int,
+    val coolantTempC: Int,
+    val engineLoadPercent: Float,
+    val throttlePercent: Float
+)
+
 enum class AdapterTransport { BLE, CLASSIC_RFCOMM, SIMULATOR }
 
 data class VeepeakAdapter(

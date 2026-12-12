@@ -12,6 +12,7 @@ import com.veepeak.obd2pro.data.obd.AdapterTransport
 import com.veepeak.obd2pro.data.obd.DiagnosticTroubleCode
 import com.veepeak.obd2pro.data.obd.Elm327Protocol
 import com.veepeak.obd2pro.data.obd.Elm327Session
+import com.veepeak.obd2pro.data.obd.FreezeFrameData
 import com.veepeak.obd2pro.data.obd.ObdConnectionState
 import com.veepeak.obd2pro.data.obd.ObdTelemetry
 import com.veepeak.obd2pro.data.obd.VeepeakAdapter
@@ -33,6 +34,7 @@ interface VeepeakConnectionManager {
     val isScanning: StateFlow<Boolean>
     val telemetry: StateFlow<ObdTelemetry>
     val dtcs: StateFlow<List<DiagnosticTroubleCode>>
+    val freezeFrame: StateFlow<FreezeFrameData?>
 
     fun scanAdapters()
     fun stopScan()
@@ -72,6 +74,9 @@ class AndroidVeepeakConnectionManager(
 
     private val _dtcs = MutableStateFlow<List<DiagnosticTroubleCode>>(emptyList())
     override val dtcs: StateFlow<List<DiagnosticTroubleCode>> = _dtcs.asStateFlow()
+
+    private val _freezeFrame = MutableStateFlow<FreezeFrameData?>(null)
+    override val freezeFrame: StateFlow<FreezeFrameData?> = _freezeFrame.asStateFlow()
 
     private val discoveredMap = LinkedHashMap<String, VeepeakAdapter>().apply {
         val sim = simulatorAdapter()
@@ -213,8 +218,9 @@ class AndroidVeepeakConnectionManager(
                     protocolName = protocolName
                 )
 
-                // Initial Mode 03 DTC check
+                // Initial Mode 03 DTC & Mode 02 Freeze-Frame check
                 runCatching { _dtcs.value = session.readDtcs() }
+                runCatching { _freezeFrame.value = session.readFreezeFrame() }
 
                 // Live telemetry polling loop
                 while (isActive) {
@@ -241,18 +247,22 @@ class AndroidVeepeakConnectionManager(
         }
         _connectionState.value = ObdConnectionState.Disconnected
         _telemetry.value = ObdTelemetry()
+        _freezeFrame.value = null
     }
 
     override fun readDtcs() {
         val state = _connectionState.value as? ObdConnectionState.Connected ?: return
         if (state.adapter.transport == AdapterTransport.SIMULATOR) {
             _dtcs.value = Elm327Protocol.parseDtcs("43 01 71 04 20 00 00")
+            _freezeFrame.value = demoFreezeFrame()
             return
         }
         val session = activeSession ?: return
         scope.launch {
             runCatching { session.readDtcs() }
                 .onSuccess { _dtcs.value = it }
+            runCatching { session.readFreezeFrame() }
+                .onSuccess { _freezeFrame.value = it }
         }
     }
 
@@ -260,14 +270,27 @@ class AndroidVeepeakConnectionManager(
         val state = _connectionState.value as? ObdConnectionState.Connected ?: return
         if (state.adapter.transport == AdapterTransport.SIMULATOR) {
             _dtcs.value = emptyList()
+            _freezeFrame.value = null
             return
         }
         val session = activeSession ?: return
         scope.launch {
             runCatching { session.clearDtcs() }
-                .onSuccess { _dtcs.value = emptyList() }
+                .onSuccess {
+                    _dtcs.value = emptyList()
+                    _freezeFrame.value = null
+                }
         }
     }
+
+    private fun demoFreezeFrame(): FreezeFrameData = FreezeFrameData(
+        triggerDtc = "P0171",
+        rpm = 2380,
+        speedKmh = 68,
+        coolantTempC = 92,
+        engineLoadPercent = 54.5f,
+        throttlePercent = 31.4f
+    )
 
     private fun connectSimulator(adapter: VeepeakAdapter) {
         connectionJob = scope.launch {
@@ -279,6 +302,7 @@ class AndroidVeepeakConnectionManager(
                 protocolName = "ISO 15765-4 CAN (11-bit, 500 kbaud)"
             )
             _dtcs.value = Elm327Protocol.parseDtcs("43 01 71 04 20 00 00")
+            _freezeFrame.value = demoFreezeFrame()
 
             var tick = 0.0
             while (isActive) {
