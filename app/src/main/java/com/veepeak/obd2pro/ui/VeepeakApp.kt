@@ -1,5 +1,7 @@
 package com.veepeak.obd2pro.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -10,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -28,6 +31,7 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -45,14 +49,18 @@ import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.veepeak.obd2pro.data.bluetooth.BluetoothPermissions
+import com.veepeak.obd2pro.data.obd.AdapterTransport
 import com.veepeak.obd2pro.data.obd.DiagnosticTroubleCode
 import com.veepeak.obd2pro.data.obd.ObdConnectionState
 import com.veepeak.obd2pro.data.obd.ObdTelemetry
@@ -73,10 +81,54 @@ fun VeepeakApp(
     devicePosture: DevicePosture,
     viewModel: VeepeakViewModel = viewModel()
 ) {
+    val context = LocalContext.current
     val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
     val adapters by viewModel.discoveredAdapters.collectAsStateWithLifecycle()
+    val isScanning by viewModel.isScanning.collectAsStateWithLifecycle()
     val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
     val dtcs by viewModel.dtcs.collectAsStateWithLifecycle()
+
+    var hasBtPermissions by remember {
+        mutableStateOf(BluetoothPermissions.hasAllPermissions(context))
+    }
+    var pendingAdapterToConnect by remember { mutableStateOf<VeepeakAdapter?>(null) }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val granted = results.values.all { it }
+        hasBtPermissions = granted || BluetoothPermissions.hasAllPermissions(context)
+        if (hasBtPermissions) {
+            val pending = pendingAdapterToConnect
+            pendingAdapterToConnect = null
+            if (pending != null) {
+                viewModel.connect(pending)
+            } else {
+                viewModel.scanAdapters()
+            }
+        }
+    }
+
+    fun requestPermissionsAndScan() {
+        if (BluetoothPermissions.hasAllPermissions(context)) {
+            hasBtPermissions = true
+            viewModel.scanAdapters()
+        } else {
+            pendingAdapterToConnect = null
+            permissionLauncher.launch(BluetoothPermissions.requiredPermissions())
+        }
+    }
+
+    fun connectAdapterWithPermissions(adapter: VeepeakAdapter) {
+        if (adapter.transport == AdapterTransport.SIMULATOR ||
+            BluetoothPermissions.hasAllPermissions(context)
+        ) {
+            viewModel.connect(adapter)
+        } else {
+            pendingAdapterToConnect = adapter
+            permissionLauncher.launch(BluetoothPermissions.requiredPermissions())
+        }
+    }
 
     var selectedDestination by rememberSaveable { mutableStateOf(AppDestination.DASHBOARD) }
     val isExpanded = widthSizeClass == WindowWidthSizeClass.Expanded ||
@@ -106,7 +158,7 @@ fun VeepeakApp(
                         }
                     } else {
                         Button(
-                            onClick = { adapters.firstOrNull()?.let(viewModel::connect) },
+                            onClick = { adapters.firstOrNull()?.let(::connectAdapterWithPermissions) },
                             modifier = Modifier.padding(end = 12.dp)
                         ) {
                             Text("Quick Demo")
@@ -199,8 +251,10 @@ fun VeepeakApp(
                     AppDestination.ADAPTER -> AdapterConnectionPane(
                         adapters = adapters,
                         connectionState = connectionState,
-                        onScan = viewModel::scanAdapters,
-                        onConnect = viewModel::connect,
+                        isScanning = isScanning,
+                        hasBluetoothPermissions = hasBtPermissions,
+                        onScan = ::requestPermissionsAndScan,
+                        onConnect = ::connectAdapterWithPermissions,
                         onDisconnect = viewModel::disconnect,
                         modifier = Modifier
                             .fillMaxSize()
@@ -381,6 +435,8 @@ private fun DiagnosticsPane(
 private fun AdapterConnectionPane(
     adapters: List<VeepeakAdapter>,
     connectionState: ObdConnectionState,
+    isScanning: Boolean,
+    hasBluetoothPermissions: Boolean,
     onScan: () -> Unit,
     onConnect: (VeepeakAdapter) -> Unit,
     onDisconnect: () -> Unit,
@@ -394,15 +450,42 @@ private fun AdapterConnectionPane(
         ) {
             Text("Veepeak Bluetooth Adapters", style = MaterialTheme.typography.headlineSmall)
             OutlinedButton(onClick = onScan) {
-                Icon(Icons.Default.Refresh, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text("Scan")
+                if (isScanning) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Scanning...")
+                } else {
+                    Icon(Icons.Default.Refresh, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Scan")
+                }
+            }
+        }
+
+        if (!hasBluetoothPermissions) {
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Bluetooth permission is needed to discover Veepeak BLE and Classic SPP adapters. Tap Scan to grant permission, or use the Demo Simulator below.",
+                    modifier = Modifier.padding(14.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
 
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             items(adapters, key = { it.address }) { adapter ->
                 val isThisConnected = connectionState is ObdConnectionState.Connected &&
+                    connectionState.adapter.address == adapter.address
+                val isThisConnecting = connectionState is ObdConnectionState.Connecting &&
                     connectionState.adapter.address == adapter.address
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Row(
@@ -424,17 +507,21 @@ private fun AdapterConnectionPane(
                             )
                             Column {
                                 Text(adapter.name, style = MaterialTheme.typography.titleMedium)
+                                val rssiLabel = adapter.rssi?.let { " • $it dBm" }.orEmpty()
                                 Text(
-                                    text = "${adapter.transport.name} • ${adapter.address}",
+                                    text = "${adapter.transport.name} • ${adapter.address}$rssiLabel",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
-                        if (isThisConnected) {
-                            OutlinedButton(onClick = onDisconnect) { Text("Disconnect") }
-                        } else {
-                            Button(onClick = { onConnect(adapter) }) { Text("Connect") }
+                        when {
+                            isThisConnected -> OutlinedButton(onClick = onDisconnect) { Text("Disconnect") }
+                            isThisConnecting -> CircularProgressIndicator(
+                                modifier = Modifier.size(24.dp),
+                                strokeWidth = 2.dp
+                            )
+                            else -> Button(onClick = { onConnect(adapter) }) { Text("Connect") }
                         }
                     }
                 }
