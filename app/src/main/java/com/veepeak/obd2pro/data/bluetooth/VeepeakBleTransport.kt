@@ -15,6 +15,7 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import java.io.IOException
 import java.util.UUID
@@ -146,11 +147,23 @@ class VeepeakBleTransport(
         for (offset in payload.indices step MAX_BLE_CHUNK_BYTES) {
             val end = minOf(offset + MAX_BLE_CHUNK_BYTES, payload.size)
             val chunk = payload.copyOfRange(offset, end)
-            val deferred = CompletableDeferred<Unit>()
-            writeDeferred = deferred
-            writeCharacteristicCompat(activeGatt, targetChar, chunk)
-            withTimeout(WRITE_TIMEOUT_MS) {
-                deferred.await()
+            val usesWriteResponse =
+                targetChar.properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0
+
+            if (usesWriteResponse) {
+                val deferred = CompletableDeferred<Unit>()
+                writeDeferred = deferred
+                writeCharacteristicCompat(activeGatt, targetChar, chunk)
+                withTimeout(WRITE_TIMEOUT_MS) {
+                    deferred.await()
+                }
+            } else {
+                writeCharacteristicCompat(activeGatt, targetChar, chunk)
+                // WRITE_NO_RESPONSE has no Android callback to acknowledge completion.
+                // A short gap keeps BLE packets ordered instead of relying on a callback.
+                if (offset + MAX_BLE_CHUNK_BYTES < payload.size) {
+                    delay(NO_RESPONSE_CHUNK_DELAY_MS)
+                }
             }
         }
     }
@@ -219,7 +232,9 @@ class VeepeakBleTransport(
         value: ByteArray
     ) {
         val writeType =
-            if (characteristic.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0) {
+            if (characteristic.properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0) {
+                BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+            } else if (characteristic.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0) {
                 BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
             } else {
                 BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
@@ -239,6 +254,7 @@ class VeepeakBleTransport(
         private val FFE0_SERVICE_UUID = UUID.fromString("0000ffe0-0000-1000-8000-00805f9b34fb")
         private val FFE1_CHAR_UUID = UUID.fromString("0000ffe1-0000-1000-8000-00805f9b34fb")
         private const val MAX_BLE_CHUNK_BYTES = 20
+        private const val NO_RESPONSE_CHUNK_DELAY_MS = 20L
         private const val CONNECT_TIMEOUT_MS = 12_000L
         private const val WRITE_TIMEOUT_MS = 3_000L
     }
